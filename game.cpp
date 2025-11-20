@@ -9,9 +9,6 @@
 #include <algorithm>
 #include <sstream>
 
-#include <irrklang/irrKlang.h>
-using namespace irrklang;
-
 #include "game.h"
 #include "resource_manager.h"
 #include "sprite_renderer.h"
@@ -20,6 +17,7 @@ using namespace irrklang;
 #include "particle_generator.h"
 #include "post_processor.h"
 #include "text_renderer.h"
+#include "audio_engine.h"
 
 
 // Game-related State data
@@ -28,9 +26,19 @@ GameObject        *Player;
 BallObject        *Ball;
 ParticleGenerator *Particles;
 PostProcessor     *Effects;
-ISoundEngine      *SoundEngine = createIrrKlangDevice();
 GLfloat            ShakeTime = 0.0f;
 TextRenderer      *Text;
+
+
+// Helper to scale gameplay sizes/velocities based on actual framebuffer size
+static GLfloat GetScale(GLuint width, GLuint height)
+{
+	const GLfloat LOGICAL_WIDTH  = 800.0f;
+	const GLfloat LOGICAL_HEIGHT = 600.0f;
+	GLfloat sx = static_cast<GLfloat>(width) / LOGICAL_WIDTH;
+	GLfloat sy = static_cast<GLfloat>(height) / LOGICAL_HEIGHT;
+	return std::min(sx, sy);
+}
 
 
 Game::Game(GLuint width, GLuint height)
@@ -47,11 +55,16 @@ Game::~Game()
 	delete Particles;
 	delete Effects;
 	delete Text;
-	SoundEngine->drop();
+	Audio::Shutdown();
 }
 
 void Game::Init()
 {
+	GLfloat scale = GetScale(this->Width, this->Height);
+
+	// Propagate scale to powerups
+	PowerUp::SetScale(scale);
+
 	// Load shaders
 	ResourceManager::LoadShader("shaders/sprite.vs", "shaders/sprite.frag", nullptr, "sprite");
 	ResourceManager::LoadShader("shaders/particle.vs", "shaders/particle.frag", nullptr, "particle");
@@ -63,7 +76,8 @@ void Game::Init()
 	ResourceManager::GetShader("particle").Use().SetInteger("sprite", 0);
 	ResourceManager::GetShader("particle").SetMatrix4("projection", projection);
 	// Load textures
-	ResourceManager::LoadTexture("textures/background.jpg", GL_FALSE, "background");
+	// Use an existing PNG as background to avoid missing-file / unloadable texture issues
+	ResourceManager::LoadTexture("textures/block_solid.png", GL_TRUE, "background");
 	ResourceManager::LoadTexture("textures/awesomeface.png", GL_TRUE, "face");
 	ResourceManager::LoadTexture("textures/block.png", GL_FALSE, "block");
 	ResourceManager::LoadTexture("textures/block_solid.png", GL_FALSE, "block_solid");
@@ -81,6 +95,8 @@ void Game::Init()
 	Effects = new PostProcessor(ResourceManager::GetShader("postprocessing"), this->Width, this->Height);
 	Text = new TextRenderer(this->Width, this->Height);
 	Text->Load("fonts/OCRAEXT.TTF", 24);
+	// Background music (best-effort on macOS)
+	Audio::PlayMusic();
 	// Load levels
 	GameLevel one; one.Load("levels/one.lvl", this->Width, this->Height * 0.5);
 	GameLevel two; two.Load("levels/two.lvl", this->Width, this->Height * 0.5);
@@ -92,12 +108,15 @@ void Game::Init()
 	this->Levels.push_back(four);
 	this->Level = 0;
 	// Configure game objects
-	glm::vec2 playerPos = glm::vec2(this->Width / 2 - PLAYER_SIZE.x / 2, this->Height - PLAYER_SIZE.y);
-	Player = new GameObject(playerPos, PLAYER_SIZE, ResourceManager::GetTexture("paddle"));
-	glm::vec2 ballPos = playerPos + glm::vec2(PLAYER_SIZE.x / 2 - BALL_RADIUS, -BALL_RADIUS * 2);
-	Ball = new BallObject(ballPos, BALL_RADIUS, INITIAL_BALL_VELOCITY, ResourceManager::GetTexture("face"));
-	// Audio
-	SoundEngine->play2D("audio/breakout.mp3", GL_TRUE);
+	glm::vec2 playerSize = PLAYER_SIZE * scale;
+	GLfloat   ballRadius = BALL_RADIUS * scale;
+	glm::vec2 initialBallVelocity = INITIAL_BALL_VELOCITY * scale;
+
+	glm::vec2 playerPos = glm::vec2(this->Width / 2 - playerSize.x / 2, this->Height - playerSize.y);
+	Player = new GameObject(playerPos, playerSize, ResourceManager::GetTexture("paddle"));
+	glm::vec2 ballPos = playerPos + glm::vec2(playerSize.x / 2 - ballRadius, -ballRadius * 2);
+	Ball = new BallObject(ballPos, ballRadius, initialBallVelocity, ResourceManager::GetTexture("face"));
+	// Audio (optional) – currently only sound effects are used
 }
 
 void Game::Update(GLfloat dt)
@@ -174,7 +193,8 @@ void Game::ProcessInput(GLfloat dt)
 	}
 	if (this->State == GAME_ACTIVE)
 	{
-		GLfloat velocity = PLAYER_VELOCITY * dt;
+		GLfloat scale = GetScale(this->Width, this->Height);
+		GLfloat velocity = PLAYER_VELOCITY * scale * dt;
 		// Move playerboard
 		if (this->Keys[GLFW_KEY_A])
 		{
@@ -255,10 +275,15 @@ void Game::ResetLevel()
 
 void Game::ResetPlayer()
 {
+	GLfloat scale = GetScale(this->Width, this->Height);
+	glm::vec2 playerSize = PLAYER_SIZE * scale;
+	GLfloat   ballRadius = BALL_RADIUS * scale;
+	glm::vec2 initialBallVelocity = INITIAL_BALL_VELOCITY * scale;
+
 	// Reset player/ball stats
-	Player->Size = PLAYER_SIZE;
-	Player->Position = glm::vec2(this->Width / 2 - PLAYER_SIZE.x / 2, this->Height - PLAYER_SIZE.y);
-	Ball->Reset(Player->Position + glm::vec2(PLAYER_SIZE.x / 2 - BALL_RADIUS, -(BALL_RADIUS * 2)), INITIAL_BALL_VELOCITY);
+	Player->Size = playerSize;
+	Player->Position = glm::vec2(this->Width / 2 - playerSize.x / 2, this->Height - playerSize.y);
+	Ball->Reset(Player->Position + glm::vec2(playerSize.x / 2 - ballRadius, -(ballRadius * 2)), initialBallVelocity);
 	// Also disable all active powerups
 	Effects->Chaos = Effects->Confuse = GL_FALSE;
 	Ball->PassThrough = Ball->Sticky = GL_FALSE;
@@ -411,13 +436,13 @@ void Game::DoCollisions()
 				{
 					box.Destroyed = GL_TRUE;
 					this->SpawnPowerUps(box);
-					SoundEngine->play2D("audio/bleep.mp3", GL_FALSE);
+					Audio::PlayBleep();
 				}
 				else
 				{   // if block is solid, enable shake effect
 					ShakeTime = 0.05f;
 					Effects->Shake = GL_TRUE;
-					SoundEngine->play2D("audio/solid.wav", GL_FALSE);
+					Audio::PlaySolid();
 				}
 				// Collision resolution
 				Direction dir = std::get<1>(collision);
@@ -463,7 +488,7 @@ void Game::DoCollisions()
 				ActivatePowerUp(powerUp);
 				powerUp.Destroyed = GL_TRUE;
 				powerUp.Activated = GL_TRUE;
-				SoundEngine->play2D("audio/powerup.wav", GL_FALSE);
+				Audio::PlayPowerup();
 			}
 		}
 	}
@@ -472,6 +497,7 @@ void Game::DoCollisions()
 	Collision result = CheckCollision(*Ball, *Player);
 	if (!Ball->Stuck && std::get<0>(result))
 	{
+		GLfloat scale = GetScale(this->Width, this->Height);
 		// Check where it hit the board, and change velocity based on where it hit the board
 		GLfloat centerBoard = Player->Position.x + Player->Size.x / 2;
 		GLfloat distance = (Ball->Position.x + Ball->Radius) - centerBoard;
@@ -479,7 +505,7 @@ void Game::DoCollisions()
 		// Then move accordingly
 		GLfloat strength = 2.0f;
 		glm::vec2 oldVelocity = Ball->Velocity;
-		Ball->Velocity.x = INITIAL_BALL_VELOCITY.x * percentage * strength;
+		Ball->Velocity.x = INITIAL_BALL_VELOCITY.x * scale * percentage * strength;
 		//Ball->Velocity.y = -Ball->Velocity.y;
 		Ball->Velocity = glm::normalize(Ball->Velocity) * glm::length(oldVelocity); // Keep speed consistent over both axes (multiply by length of old velocity, so total strength is not changed)
 																					// Fix sticky paddle
@@ -487,8 +513,7 @@ void Game::DoCollisions()
 
 		// If Sticky powerup is activated, also stick ball to paddle once new velocity vectors were calculated
 		Ball->Stuck = Ball->Sticky;
-
-		SoundEngine->play2D("audio/bleep.wav", GL_FALSE);
+		Audio::PlayBleep();
 	}
 }
 

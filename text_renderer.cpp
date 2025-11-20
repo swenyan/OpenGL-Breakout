@@ -8,13 +8,14 @@
 ******************************************************************/
 #include <iostream>
 
-#include <glm/gtc/matrix_transform.hpp>
-#include <ft2build.h>
-#include FT_FREETYPE_H
-
 #include "text_renderer.h"
 #include "resource_manager.h"
 
+#ifndef DISABLE_TEXT
+
+#include <glm/gtc/matrix_transform.hpp>
+#include <ft2build.h>
+#include FT_FREETYPE_H
 
 TextRenderer::TextRenderer(GLuint width, GLuint height)
 {
@@ -85,7 +86,7 @@ void TextRenderer::Load(std::string font, GLuint fontSize)
 			texture,
 			glm::ivec2(face->glyph->bitmap.width, face->glyph->bitmap.rows),
 			glm::ivec2(face->glyph->bitmap_left, face->glyph->bitmap_top),
-			face->glyph->advance.x
+			static_cast<GLuint>(face->glyph->advance.x)
 		};
 		Characters.insert(std::pair<GLchar, Character>(c, character));
 	}
@@ -139,3 +140,31 @@ void TextRenderer::RenderText(std::string text, GLfloat x, GLfloat y, GLfloat sc
 	glBindVertexArray(0);
 	glBindTexture(GL_TEXTURE_2D, 0);
 }
+
+#else  // DISABLE_TEXT
+
+TextRenderer::TextRenderer(GLuint width, GLuint height)
+{
+	// Silence unused parameter warnings
+	(void)width;
+	(void)height;
+}
+
+void TextRenderer::Load(std::string font, GLuint fontSize)
+{
+	(void)font;
+	(void)fontSize;
+	// No-op when text rendering is disabled
+}
+
+void TextRenderer::RenderText(std::string text, GLfloat x, GLfloat y, GLfloat scale, glm::vec3 color)
+{
+	(void)text;
+	(void)x;
+	(void)y;
+	(void)scale;
+	(void)color;
+	// No-op when text rendering is disabled
+}
+
+#endif // DISABLE_TEXT
